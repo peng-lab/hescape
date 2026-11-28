@@ -108,6 +108,9 @@ def read_runs(results_dir: Path) -> list[dict]:
     for path in sorted(results_dir.glob("*/test_results.json"), key=lambda p: p.stat().st_mtime):
         run = json.loads(path.read_text())
         run["path"] = str(path)
+        # last logged training step: below max_steps when early stopping ended the run
+        logs = list(path.parent.glob("csv_logger/*/metrics.csv"))
+        run["steps"] = int(pd.read_csv(logs[0])["step"].max()) if logs else None
         runs[(run["img_enc_name"], run["gene_enc_name"], run["seed"])] = run
     return list(runs.values())
 
@@ -123,7 +126,12 @@ def summarize(runs: list[dict], published: dict) -> list[dict]:
         row = {"img_enc_name": img, "gene_enc_name": gene, "n_seeds": len(pair_runs), "runs": []}
         for run in pair_runs:
             row["runs"].append(
-                {"seed": run["seed"], "job_id": run["job_id"], **{k: run["test"][m] for k, m in METRICS.items()}}
+                {
+                    "seed": run["seed"],
+                    "job_id": run["job_id"],
+                    "steps": run["steps"],
+                    **{k: run["test"][m] for k, m in METRICS.items()},
+                }
             )
         for key in METRICS:
             values = np.array([r[key] for r in row["runs"]])
