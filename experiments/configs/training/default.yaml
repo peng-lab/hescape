@@ -19,6 +19,10 @@ lightning:
 
 train: true
 test: false
+# test-only runs (train: false): the checkpoint to test, or the name of a results collection whose run with the same
+# image encoder, gene encoder and seed is tested (its last.ckpt, the weights its own test used)
+ckpt_path:
+ckpt_from:
 
 # Are evaluations used at all?
 evaluations:

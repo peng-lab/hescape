@@ -38,6 +38,7 @@ class SpatialBatchDataModule(LightningDataModule):
         pin_memory: bool = True,
         seed: int = 42,
         augment: bool = True,
+        test_shuffle: bool = False,
         **kwargs: Any,
     ):
         """
@@ -65,6 +66,9 @@ class SpatialBatchDataModule(LightningDataModule):
             pin_memory (bool, optional): Whether to pin the batches. Defaults to True.
             seed (int, optional): Seed of the training sampler. Defaults to 42.
             augment (bool, optional): Whether to apply data augmentation on the training set. Defaults to True.
+            test_shuffle (bool, optional): Whether test batches are drawn in random order from the rank's shard
+                (``preload_nchunks`` random chunks are pooled and shuffled per request, seeded by ``seed``) instead
+                of runs of consecutive, i.e. spatially adjacent, spots. Defaults to False.
         """
         super().__init__()
         self.collections = {"train": train_collection, "val": val_collection, "test": test_collection}
@@ -76,6 +80,7 @@ class SpatialBatchDataModule(LightningDataModule):
         self.num_workers = num_workers
         self.pin_memory = pin_memory
         self.seed = seed
+        self.test_shuffle = test_shuffle
 
         self.img_transform = (
             TRANSFORMS[img_model_name] if img_model_name in TRANSFORMS.keys() else TRANSFORMS["default"]
@@ -136,8 +141,8 @@ class SpatialBatchDataModule(LightningDataModule):
             DatasetEnum.NAME: torch.from_numpy(name),
         }
 
-    def _create_dataloader(self, split: str, shuffle: bool) -> DataLoader:
-        """Creates the DataLoader of the shard of a split that belongs to this rank."""
+    def _create_dataloader(self, split: str, shuffle: bool, rng: np.random.Generator | None = None) -> DataLoader:
+        """Creates the DataLoader of the shard of a split that belongs to this rank, shuffled with ``rng``."""
         sampler_args = {
             "chunk_size": self.chunk_size,
             "preload_nchunks": self.preload_nchunks,
@@ -145,7 +150,7 @@ class SpatialBatchDataModule(LightningDataModule):
             "drop_last": True,
         }
         sampler = DistributedSampler(
-            RandomSampler(**sampler_args, rng=self.rng) if shuffle else SequentialSampler(**sampler_args),
+            RandomSampler(**sampler_args, rng=rng) if shuffle else SequentialSampler(**sampler_args),
             dist_info=lambda: (self.trainer.global_rank, self.trainer.world_size),
         )
         loader = Loader(
@@ -165,13 +170,15 @@ class SpatialBatchDataModule(LightningDataModule):
         )
 
     def train_dataloader(self):
-        return self._create_dataloader("train", shuffle=True)
+        return self._create_dataloader("train", shuffle=True, rng=self.rng)
 
     def val_dataloader(self):
         return self._create_dataloader("val", shuffle=False)
 
     def test_dataloader(self):
-        return self._create_dataloader("test", shuffle=False)
+        # a fresh generator, so every test pass sees the same batches
+        rng = np.random.default_rng(self.seed) if self.test_shuffle else None
+        return self._create_dataloader("test", shuffle=self.test_shuffle, rng=rng)
 
     def on_after_batch_transfer(self, batch: dict, dataloader_idx: int) -> dict:
         """Transforms the tiles on the GPU, the augmentation only applies while training."""

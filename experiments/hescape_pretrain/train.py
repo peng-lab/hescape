@@ -73,7 +73,26 @@ def train(cfg: DictConfig) -> tuple[dict[str, float], bool]:
 
         hescape_logger.info("Testing...")
         test_metrics = trainer.test(model, datamodule=dm, verbose=True)[0]
+    elif cfg.training.ckpt_path:
+        hescape_logger.info(f"Testing {cfg.training.ckpt_path}...")
+        # a checkpoint of this script, which also holds the run config, so not loadable with weights_only
+        checkpoint = torch.load(cfg.training.ckpt_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(checkpoint["state_dict"])
+        test_metrics = trainer.test(model, datamodule=dm, verbose=True)[0]
     return test_metrics, trainer.is_global_zero
+
+
+def find_checkpoint(results_dir: Path, img_enc_name: str, gene_enc_name: str, seed: int) -> Path:
+    """Returns the last checkpoint of the latest run in ``results_dir`` with the given encoders and seed."""
+    runs = []
+    for path in results_dir.glob("*/test_results.json"):
+        run = json.loads(path.read_text())
+        if (run["img_enc_name"], run["gene_enc_name"], run["seed"]) == (img_enc_name, gene_enc_name, seed):
+            runs.append(path)
+    assert runs, f"no run of {img_enc_name} + {gene_enc_name}, seed {seed} in {results_dir}"
+    checkpoint = max(runs, key=lambda p: p.stat().st_mtime).parent / "checkpoints" / "last.ckpt"
+    assert checkpoint.exists(), f"{checkpoint} is missing"
+    return checkpoint
 
 
 def find_project_root(path: str = ".") -> str:
@@ -116,6 +135,10 @@ def main(cfg: DictConfig) -> None:
         job_id = f"{HydraConfig.get().job.id}"  # _{HydraConfig.get().job.num}"
     except Exception:
         job_id = "local"
+    if not cfg.training.train and cfg.training.ckpt_from:
+        source = Path(cfg.paths.anatomy.output).parent / cfg.training.ckpt_from
+        cfg.training.ckpt_path = str(find_checkpoint(source, img_enc_name, gene_enc_name, seed))
+
     wandb_name = f"{job_id}"  # -{img_enc_name}-{img_proj}-{gene_enc_name}-{gene_proj}-{seed}-{loss}"
     cfg.training.logger.wandb.name = wandb_name
     cfg.paths.anatomy.output = f"{cfg.paths.anatomy.output}/{wandb_name}"
@@ -135,6 +158,8 @@ def main(cfg: DictConfig) -> None:
             "collection": OmegaConf.to_container(cfg.datamodule.collection, resolve=True)
             if "collection" in cfg.datamodule
             else None,
+            "ckpt_path": cfg.training.ckpt_path,
+            "test_shuffle": cfg.datamodule.get("test_shuffle", False),
             "test": test_metrics,
         }
         results_path = Path(cfg.paths.anatomy.output) / "test_results.json"
