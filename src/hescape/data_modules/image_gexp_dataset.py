@@ -143,7 +143,8 @@ class NicheformerTransform(torch.nn.Module):
 
         # filter out genes with token id -1. but we need to do this for all spots in HF dataset as well.
         # create mask on genes with token id not equal to -1.
-        self.gene_mask = data_gene_ref.var["token_id"] != -1
+        # a tensor, not the pandas Series: torch indexes with a Series by position and fails on its gene-id index
+        self.gene_mask = torch.from_numpy((data_gene_ref.var["token_id"] != -1).to_numpy())
         # data_gene_ref = data_gene_ref[:, data_gene_ref.var["token_id"] != -1]
         data_gene_ref = data_gene_ref[:, data_gene_ref.var["token_id"] != -1]
         self.token_ids = torch.tensor(data_gene_ref.var["token_id"].values)
