@@ -17,4 +17,6 @@ num_workers: 0 # the loader prefetches the next request in a thread
 pin_memory: true
 input_genes: 377
 seed: 42
-test_shuffle: false # true: random test batches instead of runs of spatially adjacent spots
+# test batches: sequential (runs of spatially adjacent spots), shuffled, or interleaved (every world_size-th spot in
+# instance_id order, as the HF loader's DistributedSampler gave them)
+test_sampler: sequential

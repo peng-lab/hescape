@@ -159,7 +159,7 @@ def main(cfg: DictConfig) -> None:
             if "collection" in cfg.datamodule
             else None,
             "ckpt_path": cfg.training.ckpt_path,
-            "test_shuffle": cfg.datamodule.get("test_shuffle", False),
+            "test_sampler": cfg.datamodule.get("test_sampler"),
             "test": test_metrics,
         }
         results_path = Path(cfg.paths.anatomy.output) / "test_results.json"

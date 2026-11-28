@@ -8,6 +8,7 @@ import numpy as np
 import torch
 import torchvision.transforms.v2 as T
 import zarr
+from annbatch.abc import Sampler
 from annbatch.samplers import DistributedSampler
 from pytorch_lightning import LightningDataModule
 from spatialbatch import Loader, SpatialDatasetCollection
@@ -18,6 +19,56 @@ from hescape.constants import DatasetEnum
 from hescape.data_modules.image_gexp_dataset import TRANSFORMS, build_gene_transform
 
 UINT8_MAX = 255.0
+TEST_SAMPLERS = ("sequential", "shuffled", "interleaved")
+
+
+class InterleavedSampler(Sampler):
+    """
+    Batches of every ``world_size``-th spot of a fixed order, as torch's ``DistributedSampler(shuffle=False)`` hands
+    them to a ``DataLoader``: rank ``r`` gets ``order[r::world_size]`` and splits it into consecutive batches.
+
+    The order is truncated to a multiple of ``world_size`` (torch pads it with repeated spots instead), so every rank
+    yields the same number of batches; the last one may be partial. Each request loads its rows in ascending order and
+    ``splits`` restore the interleaved batches.
+    """
+
+    def __init__(self, order: np.ndarray, batch_size: int, rank: int, world_size: int, batches_per_request: int):
+        """
+        Args:
+            order (np.ndarray): Loader rows ``(n_obs,)`` in the order the spots are interleaved in.
+            batch_size (int): Number of spots per batch and rank.
+            rank (int): Rank of this process.
+            world_size (int): Number of processes.
+            batches_per_request (int): Number of batches loaded per request.
+        """
+        self.order = order[: len(order) // world_size * world_size]
+        self.rows = self.order[rank::world_size]
+        self._batch_size = batch_size
+        self.batches_per_request = batches_per_request
+
+    @property
+    def batch_size(self) -> int:
+        return self._batch_size
+
+    @property
+    def shuffle(self) -> bool:
+        return False
+
+    def n_batches(self, n_obs: int) -> int:
+        return -(-len(self.rows) // self._batch_size)
+
+    def validate(self, n_obs: int) -> None:
+        if self.order.max() >= n_obs:
+            raise ValueError(f"the interleaved order indexes rows beyond the loader's {n_obs} observations")
+
+    def _sample(self, n_obs: int):
+        step = self._batch_size * self.batches_per_request
+        for start in range(0, len(self.rows), step):
+            rows = self.rows[start : start + step]
+            requests = np.sort(rows)
+            positions = np.searchsorted(requests, rows)
+            splits = [positions[i : i + self._batch_size] for i in range(0, len(rows), self._batch_size)]
+            yield {"requests": requests, "splits": splits}
 
 
 class SpatialBatchDataModule(LightningDataModule):
@@ -38,7 +89,7 @@ class SpatialBatchDataModule(LightningDataModule):
         pin_memory: bool = True,
         seed: int = 42,
         augment: bool = True,
-        test_shuffle: bool = False,
+        test_sampler: str = "sequential",
         **kwargs: Any,
     ):
         """
@@ -66,9 +117,11 @@ class SpatialBatchDataModule(LightningDataModule):
             pin_memory (bool, optional): Whether to pin the batches. Defaults to True.
             seed (int, optional): Seed of the training sampler. Defaults to 42.
             augment (bool, optional): Whether to apply data augmentation on the training set. Defaults to True.
-            test_shuffle (bool, optional): Whether test batches are drawn in random order from the rank's shard
-                (``preload_nchunks`` random chunks are pooled and shuffled per request, seeded by ``seed``) instead
-                of runs of consecutive, i.e. spatially adjacent, spots. Defaults to False.
+            test_sampler (str, optional): How test batches are drawn. ``"sequential"``: runs of consecutive, i.e.
+                spatially adjacent, spots of the rank's contiguous shard. ``"shuffled"``: random order within the
+                shard (``preload_nchunks`` random chunks are pooled and shuffled per request, seeded by ``seed``).
+                ``"interleaved"``: every ``world_size``-th spot of the slides in ``instance_id`` order, as the HF
+                loader's ``DistributedSampler(shuffle=False)`` gave them. Defaults to "sequential".
         """
         super().__init__()
         self.collections = {"train": train_collection, "val": val_collection, "test": test_collection}
@@ -80,7 +133,8 @@ class SpatialBatchDataModule(LightningDataModule):
         self.num_workers = num_workers
         self.pin_memory = pin_memory
         self.seed = seed
-        self.test_shuffle = test_shuffle
+        assert test_sampler in TEST_SAMPLERS, f"test_sampler must be one of {TEST_SAMPLERS}, got {test_sampler}"
+        self.test_sampler = test_sampler
 
         self.img_transform = (
             TRANSFORMS[img_model_name] if img_model_name in TRANSFORMS.keys() else TRANSFORMS["default"]
@@ -141,25 +195,43 @@ class SpatialBatchDataModule(LightningDataModule):
             DatasetEnum.NAME: torch.from_numpy(name),
         }
 
+    def _instance_order(self, collection: SpatialDatasetCollection) -> np.ndarray:
+        """Returns the loader rows of a collection sorted by slide, then by ``instance_id`` (the source order)."""
+        instance_ids = [
+            ad.io.read_elem(group["obs"])["instance_id"].astype(np.int64).to_numpy() for group in collection
+        ]
+        slide = np.concatenate([np.full(len(ids), i) for i, ids in enumerate(instance_ids)])
+        return np.lexsort((np.concatenate(instance_ids), slide))
+
     def _create_dataloader(self, split: str, shuffle: bool, rng: np.random.Generator | None = None) -> DataLoader:
         """Creates the DataLoader of the shard of a split that belongs to this rank, shuffled with ``rng``."""
+        collection = SpatialDatasetCollection(self.groups[split])
         sampler_args = {
             "chunk_size": self.chunk_size,
             "preload_nchunks": self.preload_nchunks,
             "batch_size": self.batch_size,
             "drop_last": True,
         }
-        sampler = DistributedSampler(
-            RandomSampler(**sampler_args, rng=rng) if shuffle else SequentialSampler(**sampler_args),
-            dist_info=lambda: (self.trainer.global_rank, self.trainer.world_size),
-        )
+        if split == "test" and self.test_sampler == "interleaved":
+            sampler = InterleavedSampler(
+                self._instance_order(collection),
+                batch_size=self.batch_size,
+                rank=self.trainer.global_rank,
+                world_size=self.trainer.world_size,
+                batches_per_request=max(self.chunk_size * self.preload_nchunks // self.batch_size, 1),
+            )
+        else:
+            sampler = DistributedSampler(
+                RandomSampler(**sampler_args, rng=rng) if shuffle else SequentialSampler(**sampler_args),
+                dist_info=lambda: (self.trainer.global_rank, self.trainer.world_size),
+            )
         loader = Loader(
             images=[self.image_key],
             return_annotations=["sample_id"],
             batch_sampler=sampler,
             to="torch",
             transform=partial(self._make_batch, split=split),
-        ).use_collection(SpatialDatasetCollection(self.groups[split]))
+        ).use_collection(collection)
         num_workers = self.num_workers if shuffle else min(self.num_workers, 1)
         return DataLoader(
             loader,
@@ -177,8 +249,9 @@ class SpatialBatchDataModule(LightningDataModule):
 
     def test_dataloader(self):
         # a fresh generator, so every test pass sees the same batches
-        rng = np.random.default_rng(self.seed) if self.test_shuffle else None
-        return self._create_dataloader("test", shuffle=self.test_shuffle, rng=rng)
+        shuffle = self.test_sampler == "shuffled"
+        rng = np.random.default_rng(self.seed) if shuffle else None
+        return self._create_dataloader("test", shuffle=shuffle, rng=rng)
 
     def on_after_batch_transfer(self, batch: dict, dataloader_idx: int) -> dict:
         """Transforms the tiles on the GPU, the augmentation only applies while training."""
