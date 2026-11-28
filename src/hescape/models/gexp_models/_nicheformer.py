@@ -9,6 +9,13 @@ from torch import optim
 
 MASK_TOKEN = 0
 CLS_TOKEN = 2
+# numpy objects in the Nicheformer checkpoint's hyperparameters, which torch >= 2.6 only unpickles when allowlisted.
+# It was pickled with numpy 1, so the scalar constructor is matched by its old name.
+CHECKPOINT_SAFE_GLOBALS = [
+    (np._core.multiarray.scalar, "numpy.core.multiarray.scalar"),
+    np.dtype,
+    np.dtypes.Float64DType,
+]
 
 
 def _build_nicheformer_model(path: str):
@@ -18,7 +25,8 @@ def _build_nicheformer_model(path: str):
 class NicheformerModel(torch.nn.Module):
     def __init__(self, path):
         super().__init__()
-        model = Nicheformer.load_from_checkpoint(checkpoint_path=path, strict=False)
+        with torch.serialization.safe_globals(CHECKPOINT_SAFE_GLOBALS):
+            model = Nicheformer.load_from_checkpoint(checkpoint_path=path, strict=False)
         for attr in ["cls_loss", "loss", "cls_head", "activation", "pooler_head", "classifier_head"]:
             if hasattr(model, attr):
                 delattr(model, attr)
