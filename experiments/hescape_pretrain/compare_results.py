@@ -15,9 +15,13 @@ import re
 import sys
 from pathlib import Path
 
+import anndata as ad
 import numpy as np
+import pandas as pd
+import zarr
 
 METRICS = {"I2G": "test/image_to_gene_R@5", "G2I": "test/gene_to_image_R@5"}
+SPLITS = ("train", "val", "test")
 # encoder names of the published table -> hescape config names; the table's "optimus" is h0-mini, the five image
 # encoders of the published sweeps (holy_grail_*.yaml) are h0-mini, gigapath, conch, ctranspath and uni
 TABLE_NAMES = {"optimus": "h0-mini", "mlp": "generic", "scfoundation": "scFoundation"}
@@ -50,6 +54,52 @@ def read_published(panel: str) -> dict[tuple[str, str], dict[str, float]]:
             key: float(cells[i]) for key, i in columns.items()
         }
     return published
+
+
+def read_samples(collection: dict) -> list[dict]:
+    """
+    Counts the spots of every sample in the train / val / test collections of a sweep.
+
+    Args:
+        collection (dict): ``collection`` entry of a ``test_results.json``, with the ``train``, ``val`` and ``test``
+            zarr paths.
+
+    Returns
+    -------
+    list[dict]
+        One row per split and sample: ``{source, split, sample_id, spots}``.
+    """
+    rows = []
+    for split in SPLITS:
+        group = zarr.open_group(collection[split], mode="r")
+        counts = {}
+        for key in group.keys():
+            for sample, n in ad.io.read_elem(group[key]["obs"])["sample_id"].value_counts().items():
+                counts[sample] = counts.get(sample, 0) + int(n)
+        rows += [
+            {"source": collection["name"], "split": split, "sample_id": s, "spots": n}
+            for s, n in sorted(counts.items())
+        ]
+    return rows
+
+
+def read_published_split(split_dir: Path) -> list[dict]:
+    """Reads the samples of the published train / val / test lists: ``{source, split, sample_id, organ, ...}``."""
+    rows = []
+    for split in SPLITS:
+        table = pd.read_csv(split_dir / f"{split}.csv")
+        for _, r in table.iterrows():
+            rows.append(
+                {
+                    "source": "published split",
+                    "split": split,
+                    "sample_id": r["id"],
+                    "dataset_title": r["dataset_title"],
+                    "organ": r["organ"],
+                    "disease_state": r["disease_state"],
+                }
+            )
+    return rows
 
 
 def read_runs(results_dir: Path) -> list[dict]:
@@ -107,6 +157,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results-dir", type=Path, nargs="+", required=True, help="output dir of a collection")
     parser.add_argument("--panel", default="Multi-Tissue", help="panel column of hescape_results.md")
+    parser.add_argument(
+        "--split-dir",
+        type=Path,
+        default=TABLE.parent / "data" / "human-multi-tissue-panel",
+        help="directory with the published train.csv / val.csv / test.csv of the panel",
+    )
     parser.add_argument("--out", type=Path, required=True, help="directory for comparison.json / comparison.md")
     args = parser.parse_args()
 
@@ -158,6 +214,11 @@ def main():
     published_meta = [{"label": "Table", "value": f"{TABLE.name}, columns '{args.panel} I2G' and '{args.panel} G2I'"}]
     (args.out / "runs.json").write_text(json.dumps({"rows": run_rows, "meta": meta}, indent=2))
     (args.out / "published.json").write_text(json.dumps({"rows": published_rows, "meta": meta[:2] + published_meta}))
+    sample_rows = read_published_split(args.split_dir)
+    for c in collections:
+        sample_rows += read_samples(c["collection"])
+    split_meta = [{"label": "Published split", "value": str(args.split_dir)}]
+    (args.out / "samples.json").write_text(json.dumps({"rows": sample_rows, "meta": meta[:2] + split_meta}, indent=2))
     print(to_markdown(collections))
 
 
