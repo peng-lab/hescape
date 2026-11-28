@@ -12,6 +12,7 @@ Usage:
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -128,6 +129,35 @@ def main():
     comparison = {"panel": args.panel, "metrics": METRICS, "published_source": str(TABLE), "collections": collections}
     (args.out / "comparison.json").write_text(json.dumps(comparison, indent=2))
     (args.out / "comparison.md").write_text(to_markdown(collections))
+
+    # flat tables with the code and inputs that made them, for the comparison page
+    meta = [
+        {"label": "compare_results.py", "value": Path(__file__).read_text(), "type": "code", "lang": "python"},
+        {"label": "Command", "value": " ".join(sys.argv), "type": "code", "lang": "bash"},
+        {"label": "Input", "value": ", ".join(c["results_dir"] for c in collections)},
+        {"label": "Commits", "value": ", ".join(sorted({sha for c in collections for sha in c["git_commits"]}))},
+    ]
+    run_rows = [
+        {
+            "collection": c["name"],
+            "pair": f"{row['img_enc_name']} + {row['gene_enc_name']}",
+            "img_enc_name": row["img_enc_name"],
+            "gene_enc_name": row["gene_enc_name"],
+            **run,
+        }
+        for c in collections
+        for row in c["rows"]
+        for run in row["runs"]
+    ]
+    pairs = sorted({(r["img_enc_name"], r["gene_enc_name"]) for r in run_rows})
+    published_rows = [
+        {"pair": f"{img} + {gene}", "img_enc_name": img, "gene_enc_name": gene, **published[(img, gene)]}
+        for img, gene in pairs
+        if (img, gene) in published
+    ]
+    published_meta = [{"label": "Table", "value": f"{TABLE.name}, columns '{args.panel} I2G' and '{args.panel} G2I'"}]
+    (args.out / "runs.json").write_text(json.dumps({"rows": run_rows, "meta": meta}, indent=2))
+    (args.out / "published.json").write_text(json.dumps({"rows": published_rows, "meta": meta[:2] + published_meta}))
     print(to_markdown(collections))
 
 
