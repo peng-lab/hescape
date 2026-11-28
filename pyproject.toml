@@ -14,11 +14,9 @@ maintainers = [
 authors = [
   { name = "Rushin Gindra" },
 ]
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.12,<3.13"
 classifiers = [
   "Programming Language :: Python :: 3 :: Only",
-  "Programming Language :: Python :: 3.10",
-  "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
@@ -39,6 +37,7 @@ dependencies = [
   "scikit-misc>=0.5.1",
   "scvi-tools>=1.5.2", # ships the DRVI model (scvi.external.DRVI) that drvi-py>=0.3 aliases
   "session-info2",
+  "spatialbatch[torch]",
   "timm>=1.0.19",
   "wandb>=0.21",
 ]
@@ -183,3 +182,4 @@ skip = [
 [tool.uv.sources]
 drvi-py = { git = "https://github.com/theislab/drvi.git" }
 conch = { git = "https://github.com/mahmoodlab/CONCH" }
+spatialbatch = { git = "https://github.com/rushin682/spatialbatch.git", rev = "25306d3" }
