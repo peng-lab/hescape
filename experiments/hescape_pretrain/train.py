@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import warnings
 from pathlib import Path
 
@@ -18,7 +20,8 @@ from pytorch_lightning import seed_everything
 faulthandler.enable()
 
 
-def train(cfg: DictConfig) -> None:
+def train(cfg: DictConfig) -> tuple[dict[str, float], bool]:
+    """Fits and tests the model, returns the test metrics and whether this process is the global zero rank."""
     import pytorch_lightning as pl
     import torch
     from pytorch_lightning import Callback, LightningDataModule, LightningModule, Trainer
@@ -42,11 +45,6 @@ def train(cfg: DictConfig) -> None:
 
     hescape_logger.info("Instantiating datamodule...")
     dm: LightningDataModule = hydra.utils.instantiate(cfg.datamodule)
-    dm.prepare_data()
-    dm.setup()
-    train_loader = dm.train_dataloader()
-    valid_loader = dm.val_dataloader()
-    test_loader = dm.test_dataloader()
 
     hescape_logger.info("Instantiating model...")
     lr_lambda = hydra.utils.instantiate(cfg.model.cosine_scheduler)
@@ -68,21 +66,14 @@ def train(cfg: DictConfig) -> None:
     hescape_logger.info("Instantiating trainer...")
     trainer: Trainer = hydra.utils.instantiate(cfg.training.lightning.trainer)
     trainer = trainer(callbacks=callbacks, logger=logger)
+    test_metrics = {}
     if cfg.training.train:
         hescape_logger.info("Training...")
-        trainer.fit(
-            model,
-            # datamodule=dm,
-            train_dataloaders=train_loader,
-            val_dataloaders=valid_loader,
-        )
+        trainer.fit(model, datamodule=dm)
 
         hescape_logger.info("Testing...")
-        trainer.test(
-            model,
-            verbose=True,
-            dataloaders=test_loader,
-        )
+        test_metrics = trainer.test(model, datamodule=dm, verbose=True)[0]
+    return test_metrics, trainer.is_global_zero
 
 
 def find_project_root(path: str = ".") -> str:
@@ -130,7 +121,26 @@ def main(cfg: DictConfig) -> None:
     cfg.paths.anatomy.output = f"{cfg.paths.anatomy.output}/{wandb_name}"
 
     pprint(OmegaConf.to_container(cfg, resolve=True))
-    train(cfg)
+    test_metrics, is_global_zero = train(cfg)
+
+    if test_metrics and is_global_zero:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        results = {
+            "job_id": job_id,
+            "git_commit": commit,
+            "overrides": sweep_params,
+            "img_enc_name": img_enc_name,
+            "gene_enc_name": gene_enc_name,
+            "seed": seed,
+            "collection": OmegaConf.to_container(cfg.datamodule.collection, resolve=True)
+            if "collection" in cfg.datamodule
+            else None,
+            "test": test_metrics,
+        }
+        results_path = Path(cfg.paths.anatomy.output) / "test_results.json"
+        results_path.parent.mkdir(parents=True, exist_ok=True)
+        results_path.write_text(json.dumps(results, indent=2))
+        print(f"test results: {results_path}")
 
     print(f"SWEEP PARAMS {sweep_params}, {cfg.paths.anatomy.output}")
     print(f"modelcheckpoint dirpath: {cfg.training.callbacks.model_checkpoint.dirpath}")

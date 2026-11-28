@@ -1,0 +1,35 @@
+# @package _global_
+# JURECA-DC (dc-hwai, 4 A100 per node): one 4-GPU DDP job per sweep combination.
+
+defaults:
+  - override /hydra/launcher: submitit_slurm
+
+devices_per_job: ${hydra:launcher.tasks_per_node}
+
+hf_offline_cache: /p/scratch/hai_1240/.cache/hf_offline/hub
+
+hydra:
+  launcher:
+    partition: dc-hwai
+    account: hai_1240
+    cpus_per_task: 16
+    mem_gb: 480
+    gres: gpu:4
+    gpus_per_node: 4
+    tasks_per_node: 4
+    timeout_min: 720
+    array_parallelism: 12
+    setup:
+      - export WANDB_MODE=offline
+      - export HYDRA_FULL_ERROR=1
+      # hescape indexes the GPUs by local rank, so every task has to see all of them
+      - export SLURM_GPU_BIND=none
+      - export CUDA_VISIBLE_DEVICES=0,1,2,3
+      # compute nodes are offline, but timm builds h0-mini from hf-hub:bioptimus/H0-mini even with pretrained=False:
+      # serve the config.json shipped with the weights from a local HF cache
+      - export HF_HUB_OFFLINE=1
+      - export HF_HUB_CACHE=${hf_offline_cache}
+      - export HUGGINGFACE_HUB_CACHE=${hf_offline_cache}
+      - mkdir -p ${hf_offline_cache}/models--bioptimus--H0-mini/refs ${hf_offline_cache}/models--bioptimus--H0-mini/snapshots/local
+      - echo -n local > ${hf_offline_cache}/models--bioptimus--H0-mini/refs/main
+      - cp ${paths.pretrain_weights.img_enc_path}/h0-mini/config.json ${hf_offline_cache}/models--bioptimus--H0-mini/snapshots/local/config.json

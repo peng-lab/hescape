@@ -1,0 +1,6 @@
+# spatialbatch collections of the human multi-tissue panel (v2 build). Results are saved per collection name.
+name: multi_tissue_v2
+root: ${paths.collections_path}/multi_tissue
+train: ${.root}/train_v2.zarr
+val: ${.root}/val_v2.zarr
+test: ${.root}/test_v2.zarr
