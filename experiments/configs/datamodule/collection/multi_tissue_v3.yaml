@@ -1,0 +1,7 @@
+# spatialbatch collections of the human multi-tissue panel (v3 build): the samples of the published HESCAPE train / val
+# / test lists (data/human-multi-tissue-panel/{train,val,test}.csv), 9 / 3 / 3 samples. Results are saved per name.
+name: multi_tissue_v3
+root: ${paths.collections_path}/multi_tissue
+train: ${.root}/train_v3.zarr
+val: ${.root}/val_v3.zarr
+test: ${.root}/test_v3.zarr
