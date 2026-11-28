@@ -1,0 +1,22 @@
+defaults:
+  - collection: multi_tissue_v2 # select another with datamodule/collection=<name>, see ./collection
+  - _self_
+
+_target_: hescape.data_modules.spatial_batch_dataset.SpatialBatchDataModule
+train_collection: ${.collection.train}
+val_collection: ${.collection.val}
+test_collection: ${.collection.test}
+gene_reference_path: ${paths.data_files_path}/${paths.anatomy.dataset_name}/nicheformer_reference.h5ad
+gene_enc_path: ${paths.pretrain_weights.gene_enc_path}
+img_model_name: ${model.litmodule.img_enc_name} # ! must be specified
+gene_model_name: ${model.litmodule.gene_enc_name}
+batch_size: 64 # per rank
+chunk_size: 32
+preload_nchunks: 128
+num_workers: 0 # the loader prefetches the next request in a thread
+pin_memory: true
+input_genes: 377
+seed: 42
+# test batches: sequential (runs of spatially adjacent spots), shuffled, or interleaved (every world_size-th spot in
+# instance_id order, as the HF loader's DistributedSampler gave them)
+test_sampler: sequential

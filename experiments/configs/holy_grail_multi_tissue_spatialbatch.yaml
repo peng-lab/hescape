@@ -1,0 +1,60 @@
+# @package _global_
+# holy_grail_multi_tissue on spatialbatch collections instead of the HF pyarrow dataset. Same training recipe; the
+# collection is chosen with datamodule/collection=<name> (see ./datamodule/collection) and results are kept per name.
+
+defaults:
+  - launcher: jureca
+  - model: default
+  - training: default
+  - paths: juelich
+  - datamodule: multi_tissue_spatialbatch
+  - _self_
+  - override paths/anatomy: multi_tissue
+
+############ Job specific configurations ############
+
+name: human_multi_tissue_panel
+
+paths:
+  anatomy:
+    output: ${paths.base_output_path}/human_multi_tissue_panel/${datamodule.collection.name}
+
+training:
+  lightning:
+    trainer:
+      max_steps: 20_000
+      devices: ${devices_per_job}
+      num_nodes: 1
+      strategy:
+        _target_: pytorch_lightning.strategies.DDPStrategy
+        find_unused_parameters: true
+        process_group_backend: "nccl"
+      accelerator: "gpu"
+      use_distributed_sampler: false # the spatialbatch samplers shard the data per rank
+  train: true
+  test: false
+
+  logger:
+    wandb:
+      project: holy_grail_multi_tissue_spatialbatch
+
+############ Hydra specific configurations ############
+hydra:
+  job:
+    name: human_multi_tissue_panel
+  sweep:
+    dir: ${paths.anatomy.output}/sweeps/${now:%Y-%m-%d_%H-%M-%S}
+  sweeper:
+    params:
+      model.litmodule.img_enc_name: h0-mini, uni
+      model.litmodule.img_finetune: true # LoRA finetune
+      model.litmodule.img_proj: mlp
+      model.litmodule.gene_enc_name: nicheformer, drvi
+      model.litmodule.gene_finetune: false
+      model.litmodule.gene_proj: linear
+      model.litmodule.loss: CLIP
+      model.litmodule.temperature: 0.07
+      datamodule.seed: 24442, 422244, 42424244
+      datamodule.batch_size: 64 # per rank
+      training.train: true
+      training.test: false

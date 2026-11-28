@@ -4,6 +4,7 @@ dataset_name: ${paths.anatomy.dataset_name}
 data_files_path: ${paths.data_files_path} # ${paths.anatomy.pretrain_weights.data_gene_reference_path}
 img_model_name: ${model.litmodule.img_enc_name} # ! must be specified
 gene_model_name: ${model.litmodule.gene_enc_name}
+gene_enc_path: ${paths.pretrain_weights.gene_enc_path}
 num_workers: 4
 pin_memory: true
 persistent_workers: true

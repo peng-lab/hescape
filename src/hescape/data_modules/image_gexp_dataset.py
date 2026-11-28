@@ -143,7 +143,8 @@ class NicheformerTransform(torch.nn.Module):
 
         # filter out genes with token id -1. but we need to do this for all spots in HF dataset as well.
         # create mask on genes with token id not equal to -1.
-        self.gene_mask = data_gene_ref.var["token_id"] != -1
+        # a tensor, not the pandas Series: torch indexes with a Series by position and fails on its gene-id index
+        self.gene_mask = torch.from_numpy((data_gene_ref.var["token_id"] != -1).to_numpy())
         # data_gene_ref = data_gene_ref[:, data_gene_ref.var["token_id"] != -1]
         data_gene_ref = data_gene_ref[:, data_gene_ref.var["token_id"] != -1]
         self.token_ids = torch.tensor(data_gene_ref.var["token_id"].values)
@@ -340,6 +341,43 @@ TRANSFORMS = {
 }
 
 
+def build_gene_transform(
+    gene_model_name: str, data_gene_reference_path: str | Path, gene_enc_path: str | Path
+) -> torch.nn.Module | None:
+    """
+    Builds the gene expression transform of a gene encoder.
+
+    Args:
+        gene_model_name (str): One of "nicheformer", "generic", "drvi", "scFoundation".
+        data_gene_reference_path (str | Path): h5ad whose ``var_names`` define the gene order of the input ``X``.
+        gene_enc_path (str | Path): Directory holding the pretrained gene encoder files, one sub-directory per encoder.
+
+    Returns:
+        torch.nn.Module | None: Transform mapping ``(batch, 1, genes)`` raw counts to the encoder input, ``None`` if
+        ``gene_model_name`` is unknown.
+    """
+    gene_enc_path = Path(gene_enc_path)
+
+    if gene_model_name == "nicheformer":
+        return TRANSFORMS["nicheformer"](
+            nicheformer_reference_path=gene_enc_path / "nicheformer" / "nicheformer_reference.h5ad",
+            technology_mean_path=gene_enc_path / "nicheformer" / "xenium_mean_script.npy",
+            data_gene_reference_path=data_gene_reference_path,
+            max_seq_len=1500,
+            aux_tokens=30,
+        )
+    if gene_model_name == "generic":
+        return TRANSFORMS["default_gene"]
+    if gene_model_name == "drvi":
+        return TRANSFORMS["log1p_only"]
+    if gene_model_name == "scFoundation":
+        return TRANSFORMS["scFoundation"](
+            scFoundation_gene_index_path=gene_enc_path / "scFoundation" / "OS_scRNA_gene_index.19264.tsv",
+            data_gene_reference_path=data_gene_reference_path,
+        )
+    return None
+
+
 class ImageGexpDataModule(LightningDataModule):
     def __init__(
         self,
@@ -347,7 +385,8 @@ class ImageGexpDataModule(LightningDataModule):
         dataset_name: str,
         data_files_path: str,
         img_model_name: Literal["ctranspath", "densenet", "uni", "optimus", "conch", "gigapath", "h0-mini"] | str,
-        gene_model_name: Literal["drvi", "nicheformer", "scfoundation", "generic"] | str,
+        gene_model_name: Literal["drvi", "nicheformer", "scFoundation", "generic"] | str,
+        gene_enc_path: str | Path,
         source_key: str = "source",
         source_value=None,
         batch_size: int = 256,
@@ -371,6 +410,7 @@ class ImageGexpDataModule(LightningDataModule):
             data_files_path (Path): Path to the directory containing data files.
             img_model_name (str): Name of the Image model to determine the transformation pipeline. Defaults to "default".
             gene_model_name (str): Name of the Gene model to determine the transformation for genes. Defaults to "drvi".
+            gene_enc_path (Path): Directory with the pretrained gene encoder files (one sub-directory per encoder).
             source_key (str, optional): Key in the dataset to filter data. Defaults to "source".
             source_value (Any, optional): Value for filtering data based on the `source_key`. Defaults to None.
             batch_size (int, optional): Number of samples per batch for DataLoaders. Defaults to 256.
@@ -408,26 +448,7 @@ class ImageGexpDataModule(LightningDataModule):
         )
 
         # Load gene model
-        if gene_model_name in ["nicheformer"]:
-            self.gene_transform = TRANSFORMS["nicheformer"](
-                nicheformer_reference_path="/mnt/projects/hai_spatial_clip/pretrain_weights/gene/nicheformer/nicheformer_reference.h5ad",
-                technology_mean_path="/mnt/projects/hai_spatial_clip/pretrain_weights/gene/nicheformer/xenium_mean_script.npy",
-                data_gene_reference_path=self.data_gene_reference_path,
-                max_seq_len=1500,
-                aux_tokens=30,
-            )
-
-        elif gene_model_name in ["generic"]:
-            self.gene_transform = TRANSFORMS["default_gene"]
-
-        elif gene_model_name in ["drvi"]:
-            self.gene_transform = TRANSFORMS["log1p_only"]
-
-        elif gene_model_name in ["scFoundation"]:
-            self.gene_transform = TRANSFORMS["scFoundation"](
-                scFoundation_gene_index_path="/mnt/projects/hai_spatial_clip/pretrain_weights/gene/scFoundation/OS_scRNA_gene_index.19264.tsv",
-                data_gene_reference_path=self.data_gene_reference_path,
-            )
+        self.gene_transform = build_gene_transform(gene_model_name, self.data_gene_reference_path, gene_enc_path)
 
         # Load dataset
         # dataset = load_from_disk(dataset_path)
@@ -558,6 +579,7 @@ if __name__ == "__main__":
         data_files_path=data_files_path,
         img_model_name="h0-mini",
         gene_model_name="nicheformer",
+        gene_enc_path="/mnt/projects/hai_spatial_clip/pretrain_weights/gene",
         source_key="tissue",
         source_value=source_value,
         batch_size=5,

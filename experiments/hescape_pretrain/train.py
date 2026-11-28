@@ -1,4 +1,6 @@
+import json
 import os
+import subprocess
 import warnings
 from pathlib import Path
 
@@ -18,7 +20,8 @@ from pytorch_lightning import seed_everything
 faulthandler.enable()
 
 
-def train(cfg: DictConfig) -> None:
+def train(cfg: DictConfig) -> tuple[dict[str, float], bool]:
+    """Fits and tests the model, returns the test metrics and whether this process is the global zero rank."""
     import pytorch_lightning as pl
     import torch
     from pytorch_lightning import Callback, LightningDataModule, LightningModule, Trainer
@@ -42,11 +45,6 @@ def train(cfg: DictConfig) -> None:
 
     hescape_logger.info("Instantiating datamodule...")
     dm: LightningDataModule = hydra.utils.instantiate(cfg.datamodule)
-    dm.prepare_data()
-    dm.setup()
-    train_loader = dm.train_dataloader()
-    valid_loader = dm.val_dataloader()
-    test_loader = dm.test_dataloader()
 
     hescape_logger.info("Instantiating model...")
     lr_lambda = hydra.utils.instantiate(cfg.model.cosine_scheduler)
@@ -68,21 +66,33 @@ def train(cfg: DictConfig) -> None:
     hescape_logger.info("Instantiating trainer...")
     trainer: Trainer = hydra.utils.instantiate(cfg.training.lightning.trainer)
     trainer = trainer(callbacks=callbacks, logger=logger)
+    test_metrics = {}
     if cfg.training.train:
         hescape_logger.info("Training...")
-        trainer.fit(
-            model,
-            # datamodule=dm,
-            train_dataloaders=train_loader,
-            val_dataloaders=valid_loader,
-        )
+        trainer.fit(model, datamodule=dm)
 
         hescape_logger.info("Testing...")
-        trainer.test(
-            model,
-            verbose=True,
-            dataloaders=test_loader,
-        )
+        test_metrics = trainer.test(model, datamodule=dm, verbose=True)[0]
+    elif cfg.training.ckpt_path:
+        hescape_logger.info(f"Testing {cfg.training.ckpt_path}...")
+        # a checkpoint of this script, which also holds the run config, so not loadable with weights_only
+        checkpoint = torch.load(cfg.training.ckpt_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(checkpoint["state_dict"])
+        test_metrics = trainer.test(model, datamodule=dm, verbose=True)[0]
+    return test_metrics, trainer.is_global_zero
+
+
+def find_checkpoint(results_dir: Path, img_enc_name: str, gene_enc_name: str, seed: int) -> Path:
+    """Returns the last checkpoint of the latest run in ``results_dir`` with the given encoders and seed."""
+    runs = []
+    for path in results_dir.glob("*/test_results.json"):
+        run = json.loads(path.read_text())
+        if (run["img_enc_name"], run["gene_enc_name"], run["seed"]) == (img_enc_name, gene_enc_name, seed):
+            runs.append(path)
+    assert runs, f"no run of {img_enc_name} + {gene_enc_name}, seed {seed} in {results_dir}"
+    checkpoint = max(runs, key=lambda p: p.stat().st_mtime).parent / "checkpoints" / "last.ckpt"
+    assert checkpoint.exists(), f"{checkpoint} is missing"
+    return checkpoint
 
 
 def find_project_root(path: str = ".") -> str:
@@ -125,12 +135,37 @@ def main(cfg: DictConfig) -> None:
         job_id = f"{HydraConfig.get().job.id}"  # _{HydraConfig.get().job.num}"
     except Exception:
         job_id = "local"
+    if not cfg.training.train and cfg.training.ckpt_from:
+        source = Path(cfg.paths.anatomy.output).parent / cfg.training.ckpt_from
+        cfg.training.ckpt_path = str(find_checkpoint(source, img_enc_name, gene_enc_name, seed))
+
     wandb_name = f"{job_id}"  # -{img_enc_name}-{img_proj}-{gene_enc_name}-{gene_proj}-{seed}-{loss}"
     cfg.training.logger.wandb.name = wandb_name
     cfg.paths.anatomy.output = f"{cfg.paths.anatomy.output}/{wandb_name}"
 
     pprint(OmegaConf.to_container(cfg, resolve=True))
-    train(cfg)
+    test_metrics, is_global_zero = train(cfg)
+
+    if test_metrics and is_global_zero:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        results = {
+            "job_id": job_id,
+            "git_commit": commit,
+            "overrides": sweep_params,
+            "img_enc_name": img_enc_name,
+            "gene_enc_name": gene_enc_name,
+            "seed": seed,
+            "collection": OmegaConf.to_container(cfg.datamodule.collection, resolve=True)
+            if "collection" in cfg.datamodule
+            else None,
+            "ckpt_path": cfg.training.ckpt_path,
+            "test_sampler": cfg.datamodule.get("test_sampler"),
+            "test": test_metrics,
+        }
+        results_path = Path(cfg.paths.anatomy.output) / "test_results.json"
+        results_path.parent.mkdir(parents=True, exist_ok=True)
+        results_path.write_text(json.dumps(results, indent=2))
+        print(f"test results: {results_path}")
 
     print(f"SWEEP PARAMS {sweep_params}, {cfg.paths.anatomy.output}")
     print(f"modelcheckpoint dirpath: {cfg.training.callbacks.model_checkpoint.dirpath}")

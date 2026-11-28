@@ -3,6 +3,7 @@ defaults:
 
 dataset_path : Peng-AI/hescape-pyarrow
 data_files_path: ${project_root:}/data
+collections_path: /p/scratch/hai_1240/datasets/spatialbatch_testing/hescape
 
 # base_splits_path: /p/project1/hai_spatial_clip/hescape/data
 
