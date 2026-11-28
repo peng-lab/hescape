@@ -12,8 +12,8 @@ import drvi
 import matplotlib.pyplot as plt
 import numpy as np
 import scanpy as sc
-from drvi.model import DRVI
 from scipy.stats import median_abs_deviation
+from scvi.external import DRVI
 
 # from spatialclip._utils import find_root
 
@@ -218,14 +218,9 @@ def train_drvi(args, adata):
     """
     # Configure DRVI for training
     covariate_keys = args.covariate_keys if args.covariate_keys else None
-    DRVI.setup_anndata(adata, layer="counts", categorical_covariate_keys=covariate_keys, is_count_data=True)
-    model = DRVI(
-        adata,
-        categorical_covariates=covariate_keys if covariate_keys else (),
-        n_latent=128,
-        encoder_dims=[128, 128],
-        decoder_dims=[128, 128],
-    )
+    DRVI.setup_anndata(adata, layer="counts", categorical_covariate_keys=covariate_keys)
+    # 2 hidden layers of 128 in the encoder and the decoder, as encoder_dims=decoder_dims=[128, 128] of drvi-py < 0.3
+    model = DRVI(adata, n_latent=128, n_hidden=128, n_layers=2)
     print(model.view_anndata_setup(adata))
     print(model)
 
@@ -246,7 +241,6 @@ def train_drvi(args, adata):
         batch_size=128,
         early_stopping=False,
         early_stopping_patience=20,
-        use_gpu=True,
         accelerator="gpu",
         devices=-1,
         plan_kwargs=plan_kwargs,
@@ -307,7 +301,7 @@ def infer_drvi(args, adata, train=False):
         save=f"_counts_{args.h5_file.split('.')[0]}_{phase}.png",
     )
 
-    drvi.utils.tl.set_latent_dimension_stats(drvi_q, embed)
+    drvi_q.set_latent_dimension_stats(embed)
     # embed.var.sort_values("reconstruction_effect", ascending=False)[:5]
     latent_plt = drvi.utils.pl.plot_latent_dimension_stats(embed, ncols=2, remove_vanished=True, show=False)
     latent_plt.savefig(args.figures_dir / f"latent_dimension_stats_{args.h5_file.split('.')[0]}_{phase}.png")
